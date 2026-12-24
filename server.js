@@ -406,7 +406,8 @@ function createServer(options = {}) {
 
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x');
-    const p = u.pathname;
+    // Azure Web Preview may serve us under a /<port>/ path prefix.
+    const p = u.pathname.replace(/^\/\d{4,5}(?=\/|$)/, '') || '/';
 
     if (p === '/api/health') return sendJson(res, 200, { ok: true });
 

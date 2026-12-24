@@ -53,7 +53,7 @@ const fmtSize=b=>b>1073741824?(b/1073741824).toFixed(2)+' GB':(b/1048576).toFixe
 const sourceHe=s=>s==='clouddrive'?'☁ clouddrive':s==='home'?'🏠 בית':'📁 '+s;
 
 async function loadFiles(){
-  const r=await fetch('/api/files',{cache:'no-store'});
+  const r=await fetch('api/files',{cache:'no-store'});
   if(!r.ok){$('now').textContent='שגיאה בטעינת הרשימה';return}
   const data=await r.json();
   files=data.files;
@@ -109,11 +109,11 @@ function play(f){
   clearInterval(pollTimer);
   $('note').style.display='none';
   video.replaceChildren();
-  video.src=(f.direct?'/video/':'/cached/')+encodeURIComponent(f.file);
+  video.src=(f.direct?'video/':'cached/')+encodeURIComponent(f.file);
   if(f.hasSubtitles){
     const track=document.createElement('track');
     track.kind='subtitles'; track.label='כתוביות'; track.srclang='he'; track.default=true;
-    track.src='/subtitles/'+encodeURIComponent(f.file);
+    track.src='subtitles/'+encodeURIComponent(f.file);
     video.appendChild(track);
   }
   $('now').textContent='▶ '+f.name+' ('+sourceHe(f.source)+')';
@@ -150,12 +150,12 @@ async function startTranscode(f,li,btn){
   const label=document.createElement('span'); label.className='meta'; label.textContent='0%';
   li.append(prog,label);
   try{
-    await fetch('/api/transcode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({file:f.file})});
+    await fetch('api/transcode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({file:f.file})});
   }catch(e){}
   clearInterval(pollTimer);
   pollTimer=setInterval(async()=>{
     try{
-      const r=await fetch('/api/transcode/status?file='+encodeURIComponent(f.file),{cache:'no-store'});
+      const r=await fetch('api/transcode/status?file='+encodeURIComponent(f.file),{cache:'no-store'});
       const s=await r.json();
       prog.value=s.percent||0;
       label.textContent=(s.state==='queued'?'בתור… ':(s.percent||0)+'%');
