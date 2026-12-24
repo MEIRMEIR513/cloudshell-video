@@ -1,0 +1,17 @@
+node_modules/
+.env
+*.log
+.cache/
+cache/
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.avi
+*.m4v
+*.ogv
+*.wmv
+*.flv
+*.ts
+*.part
+Videos/

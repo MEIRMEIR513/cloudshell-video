@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CloudShell Video — סרטים מהענן</title>
+<style>
+html,body{margin:0;background:#111;color:#eee;font-family:system-ui,sans-serif}
+header{padding:10px 14px;background:#1b1b1b;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+h1{font-size:18px;margin:0}
+button,select,input{background:#262626;color:#eee;border:1px solid #444;border-radius:8px;padding:8px 12px;font-size:15px}
+button{cursor:pointer}button:hover{background:#333}button.active{background:#1769aa}
+main{display:flex;flex-direction:column;gap:10px;padding:12px;max-width:1100px;margin:auto}
+video{width:100%;aspect-ratio:16/9;max-height:72vh;background:#000;border-radius:10px}
+#bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#search{flex:1;min-width:140px}
+.meta{color:#aaa;font-size:13px}
+.badge{background:#333;border-radius:6px;padding:1px 7px;font-size:12px}
+.badge.cloud{background:#14532d}.badge.warn{background:#7c2d12}
+ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+li{display:flex;gap:8px;align-items:center;background:#1b1b1b;border-radius:8px;padding:8px 10px}
+li .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+progress{width:140px;height:14px}
+#note{background:#2a2113;border:1px solid #8a6d2f;border-radius:8px;padding:10px;font-size:14px;display:none}
+</style></head><body>
+<header>
+  <h1>🎬 CloudShell Video</h1>
+  <button id="prevBtn">⏮ קודם</button>
+  <button id="nextBtn">⏭ הבא</button>
+  <label class="meta">מהירות
+    <select id="speed"><option>0.5</option><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option></select>
+  </label>
+</header>
+<main>
+  <video id="player" controls playsinline></video>
+  <div id="now" class="meta">בחר סרט מהרשימה</div>
+  <div id="note"></div>
+  <div id="bar">
+    <input id="search" placeholder="חיפוש סרט…">
+    <select id="sort">
+      <option value="name">מיון: שם</option>
+      <option value="date">מיון: תאריך</option>
+      <option value="size">מיון: גודל</option>
+    </select>
+    <button id="refreshBtn">↻ רענן</button>
+  </div>
+  <div id="roots" class="meta"></div>
+  <ul id="list"></ul>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const video=$('player');
+let files=[], current=null, pollTimer=null;
+const fmtSize=b=>b>1073741824?(b/1073741824).toFixed(2)+' GB':(b/1048576).toFixed(1)+' MB';
+const sourceHe=s=>s==='clouddrive'?'☁ clouddrive':s==='home'?'🏠 בית':'📁 '+s;
+
+async function loadFiles(){
+  const r=await fetch('/api/files',{cache:'no-store'});
+  if(!r.ok){$('now').textContent='שגיאה בטעינת הרשימה';return}
+  const data=await r.json();
+  files=data.files;
+  $('roots').textContent='תיקיות: '+data.roots.map(x=>sourceHe(x.label)+' ('+x.dir+')').join(' • ');
+  render();
+}
+
+function visibleFiles(){
+  const q=$('search').value.trim().toLowerCase();
+  let list=files.filter(f=>!q||f.name.toLowerCase().includes(q));
+  const sort=$('sort').value;
+  list.sort((a,b)=>sort==='date'?b.mtime-a.mtime:sort==='size'?b.size-a.size:a.name.localeCompare(b.name,'he'));
+  return list;
+}
+
+function render(){
+  const ul=$('list'); ul.replaceChildren();
+  const list=visibleFiles();
+  if(!list.length){
+    const li=document.createElement('li');
+    li.innerHTML='<span class="grow meta">אין סרטים. העלה קבצים ל־~/Videos או ל־clouddrive/Videos ולחץ רענן.</span>';
+    ul.appendChild(li); return;
+  }
+  for(const f of list){
+    const li=document.createElement('li');
+    const name=document.createElement('span'); name.className='grow';
+    name.textContent=f.name; name.title=f.path;
+    const src=document.createElement('span'); src.className='badge '+(f.source==='clouddrive'?'cloud':'');
+    src.textContent=sourceHe(f.source);
+    const meta=document.createElement('span'); meta.className='meta';
+    meta.textContent=fmtSize(f.size)+(f.videoCodec?' • '+f.videoCodec:'')+(f.hasSubtitles?' • כתוביות':'');
+    li.append(name,src,meta);
+    if(f.direct||f.cached){
+      const b=document.createElement('button');
+      b.textContent='▶ נגן';
+      if(current&&current.file===f.file)b.className='active';
+      b.onclick=()=>play(f);
+      li.appendChild(b);
+    }else{
+      const warn=document.createElement('span'); warn.className='badge warn';
+      warn.textContent='דורש המרה';
+      const b=document.createElement('button');
+      b.textContent='🔄 המרה';
+      b.onclick=()=>startTranscode(f,li,b);
+      li.append(warn,b);
+    }
+    ul.appendChild(li);
+  }
+}
+
+function play(f){
+  current=f;
+  clearInterval(pollTimer);
+  $('note').style.display='none';
+  video.replaceChildren();
+  video.src=(f.direct?'/video/':'/cached/')+encodeURIComponent(f.file);
+  if(f.hasSubtitles){
+    const track=document.createElement('track');
+    track.kind='subtitles'; track.label='כתוביות'; track.srclang='he'; track.default=true;
+    track.src='/subtitles/'+encodeURIComponent(f.file);
+    video.appendChild(track);
+  }
+  $('now').textContent='▶ '+f.name+' ('+sourceHe(f.source)+')';
+  const saved=+localStorage.getItem('csv-pos-'+f.file)||0;
+  video.onloadedmetadata=()=>{
+    if(saved>5&&saved<video.duration-10)video.currentTime=saved;
+    video.playbackRate=+$('speed').value;
+    video.play().catch(()=>{});
+  };
+  render();
+}
+
+video.addEventListener('timeupdate',()=>{
+  if(current&&video.currentTime>0)localStorage.setItem('csv-pos-'+current.file,video.currentTime);
+});
+video.addEventListener('ended',()=>step(1));
+$('speed').onchange=()=>{video.playbackRate=+$('speed').value};
+
+function step(d){
+  const list=visibleFiles().filter(f=>f.direct||f.cached);
+  if(!list.length)return;
+  let i=current?list.findIndex(f=>f.file===current.file):-1;
+  i=(i+d+list.length)%list.length;
+  play(list[i]);
+}
+$('nextBtn').onclick=()=>step(1);
+$('prevBtn').onclick=()=>step(-1);
+
+async function startTranscode(f,li,btn){
+  btn.disabled=true; btn.textContent='מתחיל…';
+  const note=$('note'); note.style.display='block';
+  note.textContent='ממיר את "'+f.name+'" ל־MP4 פעם אחת. אחרי ההמרה הסרט יתנגן מהמטמון עם קפיצה חופשית בציר הזמן.';
+  const prog=document.createElement('progress'); prog.max=100; prog.value=0;
+  const label=document.createElement('span'); label.className='meta'; label.textContent='0%';
+  li.append(prog,label);
+  try{
+    await fetch('/api/transcode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({file:f.file})});
+  }catch(e){}
+  clearInterval(pollTimer);
+  pollTimer=setInterval(async()=>{
+    try{
+      const r=await fetch('/api/transcode/status?file='+encodeURIComponent(f.file),{cache:'no-store'});
+      const s=await r.json();
+      prog.value=s.percent||0;
+      label.textContent=(s.state==='queued'?'בתור… ':(s.percent||0)+'%');
+      if(s.state==='done'){
+        clearInterval(pollTimer);
+        note.textContent='ההמרה הסתיימה ✔ מנגן מהמטמון.';
+        f.cached=true; f.needsTranscode=false;
+        await loadFiles();
+        const fresh=files.find(x=>x.file===f.file);
+        play(fresh||f);
+      }else if(s.state==='error'){
+        clearInterval(pollTimer);
+        note.textContent='ההמרה נכשלה: '+(s.error||'שגיאה לא ידועה');
+        btn.disabled=false; btn.textContent='🔄 נסה שוב';
+      }
+    }catch(e){}
+  },1500);
+}
+
+$('search').oninput=render;
+$('sort').onchange=render;
+$('refreshBtn').onclick=loadFiles;
+loadFiles();
+</script></body></html>
