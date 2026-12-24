@@ -320,12 +320,12 @@ function createServer(options = {}) {
     const cachePath = cachePathFor(resolved.abs, resolved.stat);
     let job = jobs.get(key);
     if (fs.existsSync(cachePath)) {
-      job = { key, state: 'done', percent: 100, cachePath };
+      job = { key, state: 'done', percent: 100, cachePath, partPath: cachePath + '.part' };
       jobs.set(key, job);
       return job;
     }
     if (job && (job.state === 'queued' || job.state === 'running')) return job;
-    job = { key, state: 'queued', percent: 0, cachePath, resolved, error: null };
+    job = { key, state: 'queued', percent: 0, cachePath, partPath: cachePath + '.part', resolved, error: null };
     jobs.set(key, job);
     queue.push(job);
     pumpQueue();
@@ -352,8 +352,13 @@ function createServer(options = {}) {
       '-map', '0:v:0', '-map', '0:a:0?',
       '-vf', "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p",
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+      '-g', '48', '-keyint_min', '48', '-sc_threshold', '0',
       '-c:a', 'aac', '-b:a', '128k', '-ac', '2',
-      '-movflags', '+faststart',
+      // Fragmented MP4: playable while still being written (moov up
+      // front, then moof/mdat fragments ~2s each), and Range-seekable
+      // once cached.
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      '-frag_duration', '2000000',
       '-progress', 'pipe:1', '-nostats',
       '-f', 'mp4', partPath,
     ];
@@ -409,6 +414,97 @@ function createServer(options = {}) {
     const job = jobs.get(key);
     if (!job) return { state: 'none', percent: 0, error: null };
     return jobStatus(job);
+  }
+
+  // ----- progressive playback while transcoding -----
+  // Stream the growing .part file (fragmented MP4) tail-follow style:
+  // send what exists, then new bytes as FFmpeg writes them, until the
+  // job finishes (file renamed to cache) or errors. Client disconnect
+  // stops only this response; the transcode job keeps running.
+  async function serveProgressive(req, res, resolved) {
+    const job = enqueueTranscode(resolved);
+    if (job.state === 'done' && fs.existsSync(job.cachePath)) {
+      return serveFileRange(req, res, job.cachePath, fs.statSync(job.cachePath), 'video/mp4');
+    }
+    // Range start offset (browsers may ask bytes=N- when resuming).
+    let offset = 0;
+    const rangeHeader = req.headers.range;
+    if (rangeHeader) {
+      const m = /^bytes=(\d+)-/.exec(String(rangeHeader).trim());
+      if (m) offset = +m[1];
+    }
+    let closed = false;
+    req.on('close', () => { closed = true; });
+    res.on('close', () => { closed = true; });
+
+    // Wait until there is enough data to start (or job ends). Generous
+    // timeout: the job may be queued behind another transcode.
+    const MIN_BYTES = 256 * 1024;
+    const deadline = Date.now() + 10 * 60 * 1000;
+    const partSize = () => { try { return fs.statSync(job.partPath).size; } catch { return 0; } };
+    while (!closed && job.state !== 'done' && job.state !== 'error' &&
+           partSize() < Math.max(MIN_BYTES, offset + 1) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (closed) return;
+    if (job.state === 'error') {
+      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('Transcode failed: ' + (job.error || 'unknown error'));
+    }
+    if (job.state === 'done' && fs.existsSync(job.cachePath)) {
+      return serveFileRange(req, res, job.cachePath, fs.statSync(job.cachePath), 'video/mp4');
+    }
+    if (partSize() === 0) {
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('Transcode has not produced data yet');
+    }
+
+    const headers = { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' };
+    if (offset > 0) {
+      // Total size unknown while converting: open-ended Content-Range.
+      res.writeHead(206, { ...headers, 'Content-Range': `bytes ${offset}-/*`, 'Accept-Ranges': 'bytes' });
+    } else {
+      res.writeHead(200, headers);
+    }
+    if (req.method === 'HEAD') return res.end();
+
+    let pos = offset;
+    while (!closed) {
+      // After completion the .part is renamed to the cache file; keep
+      // following whichever path currently holds the data.
+      const srcPath = fs.existsSync(job.partPath) ? job.partPath
+        : (fs.existsSync(job.cachePath) ? job.cachePath : null);
+      let size = 0;
+      if (srcPath) { try { size = fs.statSync(srcPath).size; } catch { size = 0; } }
+      if (srcPath && size > pos) {
+        const chunk = await new Promise((resolve) => {
+          const rs = fs.createReadStream(srcPath, { start: pos, end: size - 1 });
+          const parts = [];
+          rs.on('data', (d) => parts.push(d));
+          rs.on('end', () => resolve(Buffer.concat(parts)));
+          rs.on('error', () => resolve(Buffer.alloc(0)));
+        });
+        if (closed) return;
+        if (chunk.length) {
+          pos += chunk.length;
+          if (!res.write(chunk)) {
+            await new Promise((r) => {
+              const done = () => { res.removeListener('drain', done); res.removeListener('close', done); r(); };
+              res.once('drain', done); res.once('close', done);
+            });
+          }
+          continue;
+        }
+      }
+      if (job.state === 'done') {
+        // One last drain pass happened above if data remained.
+        if (!srcPath || size <= pos) break;
+        continue;
+      }
+      if (job.state === 'error') break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!closed) res.end();
   }
 
   // ----- HTTP helpers -----
@@ -511,6 +607,12 @@ function createServer(options = {}) {
         let stat;
         try { stat = fs.statSync(cachePath); } catch { res.writeHead(404); return res.end('Not transcoded yet'); }
         return serveFileRange(req, res, cachePath, stat, 'video/mp4');
+      }
+
+      if ((req.method === 'GET' || req.method === 'HEAD') && p.startsWith('/progressive/')) {
+        const resolved = resolveFileId(decodeURIComponent(p.slice('/progressive/'.length)));
+        if (!resolved) { res.writeHead(404); return res.end('Not found'); }
+        return serveProgressive(req, res, resolved);
       }
 
       if (req.method === 'GET' && p.startsWith('/subtitles/')) {

@@ -144,27 +144,31 @@ function render(){
       const warn=document.createElement('span'); warn.className='badge warn';
       warn.textContent='דורש המרה';
       const b=document.createElement('button');
-      b.textContent='🔄 המרה';
-      b.onclick=()=>startTranscode(f,li,b);
-      li.append(warn,b);
+      b.textContent='▶ נגן + המרה במקביל';
+      if(current&&current.file===f.file)b.className='active';
+      b.onclick=()=>playProgressive(f);
+      const b2=document.createElement('button');
+      b2.textContent='🔄 המרה בלבד';
+      b2.onclick=()=>startTranscode(f,li,b2);
+      li.append(warn,b,b2);
     }
     ul.appendChild(li);
   }
 }
 
-function play(f){
+function play(f,progressive){
   current=f;
   clearInterval(pollTimer);
-  $('note').style.display='none';
+  if(!progressive)$('note').style.display='none';
   video.replaceChildren();
-  video.src=(f.direct?'video/':'cached/')+encodeURIComponent(f.file);
+  video.src=(progressive?'progressive/':f.direct?'video/':'cached/')+encodeURIComponent(f.file);
   const savedSub=localStorage.getItem('csv-sub-'+f.file);
   if(savedSub&&[...$('subs').options].some(o=>o.value===savedSub))$('subs').value=savedSub;
   applySubtitles();
   $('now').textContent='▶ '+f.name+' ('+sourceHe(f.source)+')';
-  const saved=+localStorage.getItem('csv-pos-'+f.file)||0;
+  const saved=progressive?0:(+localStorage.getItem('csv-pos-'+f.file)||0);
   video.onloadedmetadata=()=>{
-    if(saved>5&&saved<video.duration-10)video.currentTime=saved;
+    if(saved>5&&isFinite(video.duration)&&saved<video.duration-10)video.currentTime=saved;
     video.playbackRate=+$('speed').value;
     video.play().catch(()=>{});
   };
@@ -187,6 +191,42 @@ function step(d){
 $('nextBtn').onclick=()=>step(1);
 $('prevBtn').onclick=()=>step(-1);
 
+function playProgressive(f){
+  play(f,true);
+  const note=$('note'); note.style.display='block';
+  note.replaceChildren();
+  const text=document.createElement('span');
+  text.textContent='ממיר ומנגן במקביל את "'+f.name+'" — הניגון מתחיל תוך שניות וההמרה ממשיכה ברקע. קפיצה חופשית תתאפשר אחרי שההמרה תסתיים ותישמר במטמון. ';
+  const prog=document.createElement('progress'); prog.max=100; prog.value=0;
+  const label=document.createElement('span'); label.className='meta'; label.textContent='מתחיל…';
+  note.append(text,prog,label);
+  clearInterval(pollTimer);
+  pollTimer=setInterval(async()=>{
+    try{
+      const r=await fetch('api/transcode/status?file='+encodeURIComponent(f.file),{cache:'no-store'});
+      const st=await r.json();
+      prog.value=st.percent||0;
+      label.textContent=st.state==='queued'?'בתור להמרה…':(st.percent||0)+'%';
+      if(st.state==='done'){
+        clearInterval(pollTimer);
+        f.cached=true; f.needsTranscode=false;
+        note.textContent='ההמרה הסתיימה ✔ הסרט נשמר במטמון — בפעם הבאה יתנגן מיד עם קפיצה חופשית. הניגון הנוכחי ממשיך בלי הפרעה.';
+        loadFiles();
+      }else if(st.state==='error'){
+        clearInterval(pollTimer);
+        note.textContent='ההמרה נכשלה: '+(st.error||'שגיאה לא ידועה');
+      }
+    }catch(e){}
+  },1500);
+}
+
+video.addEventListener('error',()=>{
+  if(!current)return;
+  const note=$('note'); note.style.display='block';
+  if(!note.textContent.includes('נכשל'))
+    note.textContent='הניגון נכשל. אם ההמרה עדיין רצה, חכה כמה שניות ולחץ שוב על "נגן + המרה במקביל".';
+});
+
 async function startTranscode(f,li,btn){
   btn.disabled=true; btn.textContent='מתחיל…';
   const note=$('note'); note.style.display='block';
@@ -206,11 +246,15 @@ async function startTranscode(f,li,btn){
       label.textContent=(s.state==='queued'?'בתור… ':(s.percent||0)+'%');
       if(s.state==='done'){
         clearInterval(pollTimer);
-        note.textContent='ההמרה הסתיימה ✔ מנגן מהמטמון.';
         f.cached=true; f.needsTranscode=false;
         await loadFiles();
-        const fresh=files.find(x=>x.file===f.file);
-        play(fresh||f);
+        if(current&&current.file===f.file){
+          note.textContent='ההמרה הסתיימה ✔ הסרט נשמר במטמון. הניגון ממשיך בלי הפרעה.';
+        }else{
+          note.textContent='ההמרה הסתיימה ✔ מנגן מהמטמון.';
+          const fresh=files.find(x=>x.file===f.file);
+          play(fresh||f);
+        }
       }else if(s.state==='error'){
         clearInterval(pollTimer);
         note.textContent='ההמרה נכשלה: '+(s.error||'שגיאה לא ידועה');

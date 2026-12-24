@@ -33,7 +33,8 @@ Cloud Shell הוא קונטיינר זמני: הוא מתאפס אחרי כ־**2
 ## איך הניגון עובד
 
 - **קובץ תואם דפדפן** (למשל MP4 עם H.264+AAC, WebM עם VP9+Opus): מוזרם ישירות עם HTTP Range — קפיצה חופשית בציר הזמן.
-- **קובץ לא תואם** (למשל WebM עם AV1/Opus, MKV, AVI): לחץ **המרה**. הקובץ מומר **פעם אחת** ל־MP4 ‏(H.264/AAC, עד 720p) ונשמר במטמון ב־`~/.cache/cloudshell-video`, עם פס התקדמות. אחרי ההמרה הוא מתנגן מהמטמון עם קפיצה חופשית, ובפעם הבאה מיד. אין יותר המרה בזמן אמת שנתקעת באמצע.
+- **קובץ לא תואם** (למשל WebM עם AV1/Opus, MKV, AVI): לחץ **▶ נגן + המרה במקביל**. ההמרה ל־MP4 מקוטע (H.264/AAC, עד 720p) מתחילה מיד, והניגון מתחיל תוך שניות מהקובץ שעדיין נכתב, בזמן שההמרה ממשיכה ברקע עם פס התקדמות. בסיום הקובץ נשמר במטמון ב־`~/.cache/cloudshell-video`, ובפעם הבאה מתנגן מיד. אפשר גם **המרה בלבד** בלי ניגון.
+  - בזמן ההמרה הקפיצה בציר הזמן מוגבלת (אפשר לצפות מההתחלה וקדימה ככל שההמרה התקדמה); אחרי שההמרה מסתיימת ונשמרת במטמון, יש קפיצה חופשית מלאה.
 - כתוביות: קובץ־אח באותו שם עם סיומת `.vtt` או `.srt` (מומר אוטומטית).
 - חיפוש, מיון (שם/תאריך/גודל), סרט הבא/קודם, מהירות ניגון, המשך מאותה נקודה.
 
@@ -56,4 +57,4 @@ Cloud Shell הוא קונטיינר זמני: הוא מתאפס אחרי כ־**2
 
 ## English summary
 
-Video player for Azure Cloud Shell: serves your video files to the browser through Web Preview (port 8099). Browser-compatible files stream directly with HTTP Range seeking; incompatible files (AV1 WebM, MKV, AVI…) are transcoded once with FFmpeg to a cached H.264/AAC MP4 with a progress bar, then play from cache. Scans `~/clouddrive/Videos` and `~/Videos`. No sudo, no npm dependencies, Node 18+. Run `bash restart.sh` in Cloud Shell, then Web Preview → Configure → 8099 → Open and browse. Session recycles after ~20 min idle; rerun `restart.sh`.
+Video player for Azure Cloud Shell: serves your video files to the browser through Web Preview (port 8099). Browser-compatible files stream directly with HTTP Range seeking; incompatible files (AV1 WebM, MKV, AVI…) transcode once with FFmpeg to a cached fragmented H.264/AAC MP4; playback starts within seconds from the growing file while conversion continues in the background, with full seeking once cached. Scans `~/clouddrive/Videos` and `~/Videos`. No sudo, no npm dependencies, Node 18+. Run `bash restart.sh` in Cloud Shell, then Web Preview → Configure → 8099 → Open and browse. Session recycles after ~20 min idle; rerun `restart.sh`.

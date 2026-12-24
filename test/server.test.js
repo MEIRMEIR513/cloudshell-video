@@ -148,3 +148,30 @@ test('listing across two roots with source labels + range + subtitles', async ()
     assert.equal(status.state, 'none');
   });
 });
+
+test('progressive: cached file served with range, bad id 404', async () => {
+  const home = tmpdir(), cacheDir = tmpdir();
+  const moviePath = path.join(home, 'movie.avi');
+  fs.writeFileSync(moviePath, Buffer.alloc(5000, 3));
+  const stat = fs.statSync(moviePath);
+  const cachedData = Buffer.alloc(8000, 9);
+  fs.writeFileSync(path.join(cacheDir, cacheKey(moviePath, stat.mtimeMs, stat.size) + '.mp4'), cachedData);
+  await withServer(
+    { roots: [{ label: 'home', dir: home }], requireToken: false, cacheDir, ffprobe: '/nonexistent/ffprobe' },
+    async (base) => {
+      const { files } = await (await fetch(base + '/api/files')).json();
+      assert.equal(files.length, 1);
+      assert.equal(files[0].cached, true);
+      const id = encodeURIComponent(files[0].file);
+      const full = await fetch(`${base}/progressive/${id}`);
+      assert.equal(full.status, 200);
+      assert.equal(full.headers.get('content-type'), 'video/mp4');
+      assert.equal((await full.arrayBuffer()).byteLength, 8000);
+      const ranged = await fetch(`${base}/progressive/${id}`, { headers: { range: 'bytes=100-199' } });
+      assert.equal(ranged.status, 206);
+      assert.equal(ranged.headers.get('content-range'), 'bytes 100-199/8000');
+      assert.equal((await ranged.arrayBuffer()).byteLength, 100);
+      const forged = encodeFileId('home', '../secret.avi');
+      assert.equal((await fetch(`${base}/progressive/${encodeURIComponent(forged)}`)).status, 404);
+    });
+});
