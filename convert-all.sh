@@ -10,21 +10,36 @@
 #   כל השאר (hevc, av1, mkv, avi...) מומר ל-MP4 עם h264/aac.
 #
 # שימוש:
-#   bash convert-all.sh [--dry-run] [--replace] [תיקייה]
+#   bash convert-all.sh [--dry-run] [--replace] [--fast] [תיקייה]
 #   --dry-run  רק להדפיס החלטות, בלי להמיר
 #   --replace  אחרי המרה מוצלחת: הקובץ המומר הופך ל-<שם>.mp4 והמקור נמחק
 #              (ברירת מחדל: המקור נשמר, נוצר <שם>.converted.mp4 לידו)
+#   --fast     המרה מהירה בהרבה (ultrafast, עד 854x480) במחיר איכות
+#              נמוכה יותר וקובץ גדול יותר — טוב לפרקים ארוכים על CPU חלש
+# ברירת מחדל: preset superfast, crf 23, עד 1280x720; אודיו AAC מועתק
+# כמו שהוא בלי קידוד מחדש.
 #   בלי תיקייה: סורק את ~/Videos ואת ~/clouddrive/Videos (אם קיימת)
 set -uo pipefail
 
 DRY_RUN=0
 REPLACE=0
+FAST=0
 SCAN_DIR=""
+# הגדרות המרה (ברירת מחדל מהירה; --fast מהיר עוד יותר)
+PRESET="superfast"
+CRF=23
+MAX_W=1280
+MAX_H=720
 
 usage() {
-  echo "שימוש: bash convert-all.sh [--dry-run] [--replace] [תיקייה]"
+  echo "שימוש: bash convert-all.sh [--dry-run] [--replace] [--fast] [תיקייה]"
   echo "  --dry-run  רק להדפיס מה נתמך ומה יומר, בלי להמיר"
   echo "  --replace  להחליף את המקור בקובץ המומר (<שם>.mp4) ולמחוק את המקור"
+  echo "  --fast     המרה מהירה בהרבה: preset ultrafast, עד 854x480, crf 26."
+  echo "             המחיר: איכות תמונה נמוכה יותר וקובץ גדול יותר."
+  echo "             מתאים לפרקים ארוכים כשמחכים להמרה על CPU חלש."
+  echo "  בלי --fast: preset superfast, עד 1280x720, crf 23 (איכות טובה יותר)."
+  echo "  בשני המצבים אודיו AAC מועתק כמו שהוא, בלי קידוד מחדש."
   echo "  בלי תיקייה: סורק ~/Videos ו-~/clouddrive/Videos"
 }
 
@@ -32,6 +47,7 @@ for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --replace) REPLACE=1 ;;
+    --fast) FAST=1 ;;
     -h|--help) usage; exit 0 ;;
     --*) echo "❌ אפשרות לא מוכרת: $arg" >&2; usage >&2; exit 2 ;;
     *)
@@ -42,6 +58,13 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+if [ "$FAST" -eq 1 ]; then
+  PRESET="ultrafast"
+  CRF=26
+  MAX_W=854
+  MAX_H=480
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="$HOME/.local/bin:$PATH"
@@ -84,6 +107,11 @@ fi
 echo "🎬 convert-all: סורק ${ROOTS[*]}"
 [ "$DRY_RUN" -eq 1 ] && echo "👀 מצב --dry-run: מדפיס החלטות בלבד, לא ממיר כלום."
 [ "$REPLACE" -eq 1 ] && echo "⚠️  מצב --replace: אחרי המרה מוצלחת המקור יימחק."
+if [ "$FAST" -eq 1 ]; then
+  echo "🚀 מצב --fast: ultrafast, עד ${MAX_W}x${MAX_H}, crf $CRF (מהיר, איכות נמוכה יותר)."
+else
+  echo "⚙️  הגדרות: preset $PRESET, עד ${MAX_W}x${MAX_H}, crf $CRF."
+fi
 
 # אותם כללים כמו decideDirect ב-server.js. $1=סיומת עם נקודה (קטנה),
 # $2=קודק וידאו, $3=קודק אודיו (ריק = אין אודיו).
@@ -112,8 +140,13 @@ skipped_existing=0
 skipped_converted=0
 failed=0
 
-convert_one() { # $1=source $2=output $3=duration-or-empty
-  local src="$1" out="$2" duration="$3"
+convert_one() { # $1=source $2=output $3=duration-or-empty $4=audio-codec-or-empty
+  local src="$1" out="$2" duration="$3" acodec="${4:-}"
+  # אודיו AAC כבר מתאים לדפדפן — מעתיקים כמו שהוא, בלי קידוד מחדש.
+  local audio_args=(-c:a aac -b:a 128k -ac 2)
+  if [ "$acodec" = "aac" ]; then
+    audio_args=(-c:a copy)
+  fi
   local tmp="${out%.mp4}.part.$$.mp4"
   local errlog
   errlog="$(mktemp)"
@@ -121,9 +154,9 @@ convert_one() { # $1=source $2=output $3=duration-or-empty
   local last_pct=-1
   ffmpeg -hide_banner -nostdin -y -i "$src" \
     -map 0:v:0 -map 0:a:0? \
-    -vf "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p" \
-    -c:v libx264 -preset veryfast -crf 23 \
-    -c:a aac -b:a 128k -ac 2 \
+    -vf "scale='min($MAX_W,iw)':'min($MAX_H,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p" \
+    -c:v libx264 -preset "$PRESET" -crf "$CRF" \
+    "${audio_args[@]}" \
     -movflags +faststart \
     -progress pipe:1 -nostats \
     -f mp4 "$tmp" 2>"$errlog" | while IFS= read -r line; do
@@ -229,7 +262,7 @@ for src in "${FILES[@]}"; do
     duration=""
   fi
 
-  if convert_one "$src" "$out" "$duration"; then
+  if convert_one "$src" "$out" "$duration" "$acodec"; then
     converted=$((converted + 1))
     if [ "$REPLACE" -eq 1 ] && [ "$out" != "$src" ]; then
       rm -f -- "$src"
