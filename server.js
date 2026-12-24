@@ -18,6 +18,7 @@ const HOST = process.env.HOST || '0.0.0.0'; // Web Preview proxy needs this
 const HOME = process.env.HOME || require('os').homedir();
 const COOKIE_NAME = 'csv_token';
 const VIDEO_EXTS = new Set(['.mp4', '.m4v', '.mov', '.webm', '.ogv', '.mkv', '.avi', '.wmv', '.flv', '.ts', '.m2ts', '.mpg', '.mpeg']);
+const SUB_EXTS = new Set(['.srt', '.vtt']);
 const MIME = {
   '.mp4': 'video/mp4', '.m4v': 'video/x-m4v', '.mov': 'video/quicktime',
   '.webm': 'video/webm', '.ogv': 'video/ogg', '.mkv': 'video/x-matroska',
@@ -253,6 +254,54 @@ function createServer(options = {}) {
     return { root, rel: decoded.rel, abs, stat };
   }
 
+  // Subtitle files anywhere in the video folders, so the user can pick
+  // any .srt/.vtt from the folder for the current movie — not only a
+  // sidecar with the same basename.
+  function listSubtitles() {
+    const out = [];
+    for (const root of roots) {
+      const found = [];
+      (function walkSubs(dir, baseDir) {
+        let entries;
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const e of entries) {
+          const abs = path.join(dir, e.name);
+          if (e.isDirectory()) walkSubs(abs, baseDir);
+          else if (e.isFile() && SUB_EXTS.has(path.extname(e.name).toLowerCase())) {
+            found.push({ abs, rel: path.relative(baseDir, abs) });
+          }
+        }
+      })(root.dir, root.dir);
+      for (const { abs, rel } of found) {
+        let stat;
+        try { stat = fs.statSync(abs); } catch { continue; }
+        out.push({
+          file: encodeFileId(root.label, rel),
+          name: path.basename(abs),
+          path: rel,
+          source: root.label,
+          size: stat.size,
+          format: path.extname(abs).slice(1).toLowerCase(),
+        });
+      }
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name, 'he'));
+    return out;
+  }
+
+  function resolveSubtitleId(id) {
+    const decoded = decodeFileId(id);
+    if (!decoded) return null;
+    const root = roots.find((r) => r.label === decoded.label);
+    if (!root) return null;
+    const abs = resolveSafePath(root.dir, decoded.rel);
+    if (!abs || !SUB_EXTS.has(path.extname(abs).toLowerCase())) return null;
+    let stat;
+    try { stat = fs.statSync(abs); } catch { return null; }
+    if (!stat.isFile()) return null;
+    return { root, rel: decoded.rel, abs, stat, format: path.extname(abs).slice(1).toLowerCase() };
+  }
+
   // ----- transcode manager: one at a time, cached MP4 on disk -----
   const jobs = new Map(); // cacheKey -> job
   const queue = [];
@@ -444,6 +493,10 @@ function createServer(options = {}) {
         });
       }
 
+      if (req.method === 'GET' && p === '/api/subtitles') {
+        return sendJson(res, 200, { subtitles: listSubtitles() });
+      }
+
       if ((req.method === 'GET' || req.method === 'HEAD') && p.startsWith('/video/')) {
         const resolved = resolveFileId(decodeURIComponent(p.slice('/video/'.length)));
         if (!resolved) { res.writeHead(404); return res.end('Not found'); }
@@ -461,9 +514,15 @@ function createServer(options = {}) {
       }
 
       if (req.method === 'GET' && p.startsWith('/subtitles/')) {
-        const resolved = resolveFileId(decodeURIComponent(p.slice('/subtitles/'.length)));
-        if (!resolved) { res.writeHead(404); return res.end('Not found'); }
-        const sub = subtitleFor(resolved.abs);
+        const id = decodeURIComponent(p.slice('/subtitles/'.length));
+        // Either a subtitle file chosen from the folder, or a video file
+        // id meaning "its sidecar subtitle".
+        const direct = resolveSubtitleId(id);
+        let sub = direct ? { path: direct.abs, format: direct.format } : null;
+        if (!sub) {
+          const resolved = resolveFileId(id);
+          if (resolved) sub = subtitleFor(resolved.abs);
+        }
         if (!sub) { res.writeHead(404); return res.end('No subtitles'); }
         const text = fs.readFileSync(sub.path, 'utf8');
         res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' });

@@ -127,6 +127,18 @@ test('listing across two roots with source labels + range + subtitles', async ()
     assert.ok(subs.startsWith('WEBVTT'));
     assert.ok(subs.includes('00:00:01.000'));
 
+    // Subtitle picker: list subtitle files from the folders and fetch
+    // one directly by its own id (for a movie with a different name).
+    const { subtitles } = await (await fetch(base + '/api/subtitles')).json();
+    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles[0].name, 'cloud-movie.srt');
+    assert.equal(subtitles[0].source, 'clouddrive');
+    const picked = await (await fetch(`${base}/subtitles/${encodeURIComponent(subtitles[0].file)}`)).text();
+    assert.ok(picked.startsWith('WEBVTT'));
+    assert.ok(picked.includes('היי'));
+    const forgedSub = encodeFileId('home', '../secret.srt');
+    assert.equal((await fetch(`${base}/subtitles/${encodeURIComponent(forgedSub)}`)).status, 404);
+
     // Traversal via forged file id must 404.
     const forged = encodeFileId('home', '../secret.mp4');
     assert.equal((await fetch(`${base}/video/${encodeURIComponent(forged)}`)).status, 404);

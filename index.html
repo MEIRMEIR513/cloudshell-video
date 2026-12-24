@@ -28,6 +28,12 @@ progress{width:140px;height:14px}
   <label class="meta">מהירות
     <select id="speed"><option>0.5</option><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option></select>
   </label>
+  <label class="meta">כתוביות
+    <select id="subs" style="max-width:260px">
+      <option value="auto" selected>אוטומטי (קובץ ליד הסרט)</option>
+      <option value="off">כבוי</option>
+    </select>
+  </label>
 </header>
 <main>
   <video id="player" controls playsinline></video>
@@ -48,7 +54,7 @@ progress{width:140px;height:14px}
 <script>
 const $=id=>document.getElementById(id);
 const video=$('player');
-let files=[], current=null, pollTimer=null;
+let files=[], subtitles=[], current=null, pollTimer=null;
 const fmtSize=b=>b>1073741824?(b/1073741824).toFixed(2)+' GB':(b/1048576).toFixed(1)+' MB';
 const sourceHe=s=>s==='clouddrive'?'☁ clouddrive':s==='home'?'🏠 בית':'📁 '+s;
 
@@ -59,6 +65,48 @@ async function loadFiles(){
   files=data.files;
   $('roots').textContent='תיקיות: '+data.roots.map(x=>sourceHe(x.label)+' ('+x.dir+')').join(' • ');
   render();
+}
+
+async function loadSubtitles(){
+  try{
+    const r=await fetch('api/subtitles',{cache:'no-store'});
+    if(!r.ok)return;
+    const data=await r.json();
+    subtitles=data.subtitles||[];
+    const sel=$('subs'); const keep=sel.value;
+    sel.replaceChildren();
+    const auto=document.createElement('option');
+    auto.value='auto'; auto.textContent='אוטומטי (קובץ ליד הסרט)';
+    const off=document.createElement('option');
+    off.value='off'; off.textContent='כבוי';
+    sel.append(auto,off);
+    for(const sub of subtitles){
+      const o=document.createElement('option');
+      o.value=sub.file;
+      o.textContent=sub.name+' ('+sourceHe(sub.source)+')';
+      o.title=sub.path;
+      sel.appendChild(o);
+    }
+    if([...sel.options].some(o=>o.value===keep))sel.value=keep;
+  }catch(e){}
+}
+
+function applySubtitles(){
+  video.querySelectorAll('track').forEach(t=>t.remove());
+  if(!current)return;
+  const choice=$('subs').value;
+  let id=null;
+  if(choice==='auto'){ if(current.hasSubtitles)id=current.file; }
+  else if(choice!=='off'){ id=choice; }
+  if(!id)return;
+  const track=document.createElement('track');
+  track.kind='subtitles'; track.label='כתוביות'; track.srclang='he'; track.default=true;
+  track.src='subtitles/'+encodeURIComponent(id);
+  track.addEventListener('load',()=>{
+    if(video.textTracks[0])video.textTracks[0].mode='showing';
+  });
+  video.appendChild(track);
+  if(video.textTracks[0])video.textTracks[0].mode='showing';
 }
 
 function visibleFiles(){
@@ -110,12 +158,9 @@ function play(f){
   $('note').style.display='none';
   video.replaceChildren();
   video.src=(f.direct?'video/':'cached/')+encodeURIComponent(f.file);
-  if(f.hasSubtitles){
-    const track=document.createElement('track');
-    track.kind='subtitles'; track.label='כתוביות'; track.srclang='he'; track.default=true;
-    track.src='subtitles/'+encodeURIComponent(f.file);
-    video.appendChild(track);
-  }
+  const savedSub=localStorage.getItem('csv-sub-'+f.file);
+  if(savedSub&&[...$('subs').options].some(o=>o.value===savedSub))$('subs').value=savedSub;
+  applySubtitles();
   $('now').textContent='▶ '+f.name+' ('+sourceHe(f.source)+')';
   const saved=+localStorage.getItem('csv-pos-'+f.file)||0;
   video.onloadedmetadata=()=>{
@@ -177,6 +222,11 @@ async function startTranscode(f,li,btn){
 
 $('search').oninput=render;
 $('sort').onchange=render;
-$('refreshBtn').onclick=loadFiles;
+$('subs').onchange=()=>{
+  if(current)localStorage.setItem('csv-sub-'+current.file,$('subs').value);
+  applySubtitles();
+};
+$('refreshBtn').onclick=()=>{loadFiles();loadSubtitles()};
 loadFiles();
+loadSubtitles();
 </script></body></html>
