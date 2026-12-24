@@ -8,6 +8,8 @@ header{padding:10px 14px;background:#1b1b1b;display:flex;gap:10px;flex-wrap:wrap
 h1{font-size:18px;margin:0}
 button,select,input{background:#262626;color:#eee;border:1px solid #444;border-radius:8px;padding:8px 12px;font-size:15px}
 button{cursor:pointer}button:hover{background:#333}button.active{background:#1769aa}
+button.primary{background:#14532d;border-color:#22c55e;font-weight:bold}
+button.small{padding:5px 9px;font-size:13px;color:#bbb}
 main{display:flex;flex-direction:column;gap:10px;padding:12px;max-width:1100px;margin:auto}
 video{width:100%;aspect-ratio:16/9;max-height:72vh;background:#000;border-radius:10px}
 #bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -38,6 +40,7 @@ progress{width:140px;height:14px}
 <main>
   <video id="player" controls playsinline></video>
   <div id="now" class="meta">בחר סרט מהרשימה</div>
+  <div id="codecSupport" class="meta"></div>
   <div id="note"></div>
   <div id="bar">
     <input id="search" placeholder="חיפוש סרט…">
@@ -57,6 +60,59 @@ const video=$('player');
 let files=[], subtitles=[], current=null, pollTimer=null;
 const fmtSize=b=>b>1073741824?(b/1073741824).toFixed(2)+' GB':(b/1048576).toFixed(1)+' MB';
 const sourceHe=s=>s==='clouddrive'?'☁ clouddrive':s==='home'?'🏠 בית':'📁 '+s;
+
+// בדיקת תמיכת הדפדפן בקודקים שהשרת מסמן כ"דורש המרה" אבל הרבה
+// דפדפנים/מערכות הפעלה כן יודעים לנגן ישירות (HEVC דרך הרחבת
+// Windows/חומרה ב-Chrome/Edge, Safari, AV1 ב-Chrome). canPlayType
+// לא תמיד אמין, לכן גם כשאין תשובה ברורה נשאיר כפתור "נסה".
+const codecSupport=(()=>{
+  try{
+    const v=document.createElement('video');
+    const test=types=>{
+      let best='';
+      for(const t of types){
+        const r=v.canPlayType(t);
+        if(r==='probably')return 'probably';
+        if(r==='maybe')best='maybe';
+      }
+      return best;
+    };
+    return {
+      hevc:test([
+        'video/mp4; codecs="hvc1.1.6.L93.B0"',
+        'video/mp4; codecs="hev1.1.6.L93.B0"',
+        'video/mp4; codecs="hvc1"',
+      ]),
+      av1:test([
+        'video/mp4; codecs="av01.0.05M.08"',
+        'video/webm; codecs="av01.0.05M.08"',
+      ]),
+    };
+  }catch(e){return {hevc:'',av1:''}}
+})();
+const supportHe=r=>r==='probably'?'נתמך ✔':r==='maybe'?'אולי נתמך':'לא ידוע / לא נתמך';
+$('codecSupport').textContent=
+  'תמיכת הדפדפן הזה: HEVC — '+supportHe(codecSupport.hevc)+
+  ' • AV1 — '+supportHe(codecSupport.av1)+
+  ' (אם HEVC נתמך, קבצי HEVC יתנגנו ישירות בלי המרה)';
+
+let directAttempt=null; // {file, codec} כשמנסים ניגון ישיר של HEVC/AV1
+
+// האם שווה לנסות ניגון ישיר בלי המרה? מחזיר 'HEVC'/'AV1'/null.
+function directCandidate(f){
+  const ext=(f.ext||'').toLowerCase();
+  const a=f.audioCodec||null;
+  const mp4Audio=!a||a==='aac'||a==='mp3';
+  if(f.videoCodec==='hevc'&&['mp4','m4v','mov'].includes(ext)&&mp4Audio)return 'HEVC';
+  if(f.videoCodec==='av1'){
+    if(['mp4','m4v','mov'].includes(ext)&&mp4Audio)return 'AV1';
+    if(ext==='webm'&&(!a||a==='opus'||a==='vorbis'))return 'AV1';
+  }
+  return null;
+}
+const claimedProbably=codec=>
+  (codec==='HEVC'&&codecSupport.hevc==='probably')||
+  (codec==='AV1'&&codecSupport.av1==='probably');
 
 async function loadFiles(){
   const r=await fetch('api/files',{cache:'no-store'});
@@ -141,8 +197,24 @@ function render(){
       b.onclick=()=>play(f);
       li.appendChild(b);
     }else{
+      const cand=directCandidate(f);
       const warn=document.createElement('span'); warn.className='badge warn';
-      warn.textContent='דורש המרה';
+      warn.textContent=(cand&&claimedProbably(cand))?'אפשר ניגון ישיר':'דורש המרה';
+      li.appendChild(warn);
+      if(cand){
+        const bd=document.createElement('button');
+        if(claimedProbably(cand)){
+          bd.className='primary';
+          bd.textContent='▶ נגן ישיר ('+cand+')';
+        }else{
+          bd.className='small';
+          bd.textContent='נסה ניגון ישיר ('+cand+')';
+          bd.title='הדפדפן לא הצהיר על תמיכה ב-'+cand+', אבל הבדיקה לא תמיד אמינה — שווה לנסות, זה לא עולה כלום';
+        }
+        if(current&&current.file===f.file)bd.classList.add('active');
+        bd.onclick=()=>playDirect(f,cand);
+        li.appendChild(bd);
+      }
       const b=document.createElement('button');
       b.textContent='▶ נגן + המרה במקביל';
       if(current&&current.file===f.file)b.className='active';
@@ -150,18 +222,24 @@ function render(){
       const b2=document.createElement('button');
       b2.textContent='🔄 המרה בלבד';
       b2.onclick=()=>startTranscode(f,li,b2);
-      li.append(warn,b,b2);
+      li.append(b,b2);
     }
     ul.appendChild(li);
   }
 }
 
-function play(f,progressive){
+function play(f,mode){
+  // mode: 'progressive' | 'direct' | undefined (ישיר אם נתמך, אחרת מטמון;
+  // קובץ HEVC/AV1 שהדפדפן תומך בו יתנגן ישירות גם ב"הבא/קודם")
+  const progressive=mode==='progressive';
+  const cand=directCandidate(f);
+  const direct=mode==='direct'||f.direct||(!f.cached&&!!cand);
+  directAttempt=(mode==='direct'&&cand)?{file:f.file,codec:cand}:null;
   current=f;
   clearInterval(pollTimer);
   if(!progressive)$('note').style.display='none';
   video.replaceChildren();
-  video.src=(progressive?'progressive/':f.direct?'video/':'cached/')+encodeURIComponent(f.file);
+  video.src=(progressive?'progressive/':direct?'video/':'cached/')+encodeURIComponent(f.file);
   const savedSub=localStorage.getItem('csv-sub-'+f.file);
   if(savedSub&&[...$('subs').options].some(o=>o.value===savedSub))$('subs').value=savedSub;
   applySubtitles();
@@ -182,7 +260,8 @@ video.addEventListener('ended',()=>step(1));
 $('speed').onchange=()=>{video.playbackRate=+$('speed').value};
 
 function step(d){
-  const list=visibleFiles().filter(f=>f.direct||f.cached);
+  const list=visibleFiles().filter(f=>f.direct||f.cached||
+    (directCandidate(f)&&claimedProbably(directCandidate(f))));
   if(!list.length)return;
   let i=current?list.findIndex(f=>f.file===current.file):-1;
   i=(i+d+list.length)%list.length;
@@ -191,8 +270,16 @@ function step(d){
 $('nextBtn').onclick=()=>step(1);
 $('prevBtn').onclick=()=>step(-1);
 
+function playDirect(f,codec){
+  play(f,'direct');
+  const note=$('note'); note.style.display='block';
+  note.textContent='מנגן ישירות את "'+f.name+'" ('+codec+') בלי שום המרה. '+
+    'אם המסך נשאר שחור או תופיע שגיאה, הדפדפן לא יודע לפענח '+codec+
+    ' — אז השתמש ב"נגן + המרה במקביל" או בהמרה מראש.';
+}
+
 function playProgressive(f){
-  play(f,true);
+  play(f,'progressive');
   const note=$('note'); note.style.display='block';
   note.replaceChildren();
   const text=document.createElement('span');
@@ -220,9 +307,24 @@ function playProgressive(f){
   },1500);
 }
 
+video.addEventListener('playing',()=>{
+  if(directAttempt&&current&&directAttempt.file===current.file){
+    $('note').textContent='✔ הניגון הישיר עובד — הדפדפן מפענח '+directAttempt.codec+' בעצמו, בלי המרה.';
+    directAttempt=null;
+  }
+});
+
 video.addEventListener('error',()=>{
   if(!current)return;
   const note=$('note'); note.style.display='block';
+  if(directAttempt&&directAttempt.file===current.file){
+    const codec=directAttempt.codec;
+    directAttempt=null; // לא מנסים שוב לבד — בלי לולאה
+    note.textContent='הדפדפן הזה לא יודע לפענח '+codec+' ישירות. '+
+      'אפשר לנסות דפדפן אחר (Edge/Safari, או Chrome עם הרחבת HEVC של Windows), '+
+      'או להשתמש ב"נגן + המרה במקביל" / המרה מראש עם convert-all.sh.';
+    return;
+  }
   if(!note.textContent.includes('נכשל'))
     note.textContent='הניגון נכשל. אם ההמרה עדיין רצה, חכה כמה שניות ולחץ שוב על "נגן + המרה במקביל".';
 });

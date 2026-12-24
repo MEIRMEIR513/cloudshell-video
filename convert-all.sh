@@ -8,6 +8,11 @@
 #   .webm          : נתמך רק vp8/vp9 + opus/vorbis/ללא אודיו
 #   .ogv           : נתמך רק theora + vorbis/opus/ללא אודיו
 #   כל השאר (hevc, av1, mkv, avi...) מומר ל-MP4 עם h264/aac.
+# חריג מהיר: h264 + aac/mp3 במכולה אחרת (למשל mkv) לא צריך קידוד
+# מחדש — רק אריזה מחדש (remux, -c copy) ל-MP4, עניין של שניות.
+# שים לב ל-HEVC: הסקריפט לא יכול לדעת אם הדפדפן שלך תומך ב-HEVC,
+# לכן הוא ממיר קבצי HEVC. לפני שממירים פרק HEVC ארוך, שווה לנסות
+# בנגן את כפתור "נגן ישיר (HEVC)" — הרבה דפדפנים מנגנים בלי המרה.
 #
 # שימוש:
 #   bash convert-all.sh [--dry-run] [--replace] [--fast] [תיקייה]
@@ -40,6 +45,10 @@ usage() {
   echo "             מתאים לפרקים ארוכים כשמחכים להמרה על CPU חלש."
   echo "  בלי --fast: preset superfast, עד 1280x720, crf 23 (איכות טובה יותר)."
   echo "  בשני המצבים אודיו AAC מועתק כמו שהוא, בלי קידוד מחדש."
+  echo "  קבצי h264+aac/mp3 במכולה אחרת (למשל mkv) רק נארזים מחדש ל-MP4"
+  echo "  בלי קידוד מחדש (remux) — שניות במקום דקות."
+  echo "  HEVC מומר כאן, אבל אולי הדפדפן שלך מנגן אותו ישירות: נסה קודם"
+  echo "  את כפתור 'נגן ישיר (HEVC)' בנגן לפני המרה ארוכה."
   echo "  בלי תיקייה: סורק ~/Videos ו-~/clouddrive/Videos"
 }
 
@@ -129,6 +138,17 @@ is_supported() {
   esac
 }
 
+# אריזה מחדש בלי קידוד: הווידאו/אודיו כבר מתאימים לדפדפן, רק המכולה לא.
+is_remuxable() { # $1=ext $2=vcodec $3=acodec
+  local ext="$1" v="$2" a="$3"
+  [ "$v" = "h264" ] || return 1
+  { [ -z "$a" ] || [ "$a" = "aac" ] || [ "$a" = "mp3" ]; } || return 1
+  case "$ext" in
+    .mp4|.m4v|.mov) return 1 ;; # כבר מכולה נתמכת (היה נתפס כנתמך)
+    *) return 0 ;;
+  esac
+}
+
 probe_codec() { # $1=file $2=stream selector (v:0 / a:0)
   ffprobe -v error -select_streams "$2" -show_entries stream=codec_name \
     -of csv=p=0 -- "$1" 2>/dev/null | head -1 | tr -d '[:space:]'
@@ -136,6 +156,7 @@ probe_codec() { # $1=file $2=stream selector (v:0 / a:0)
 
 supported=0
 converted=0
+remuxed=0
 skipped_existing=0
 skipped_converted=0
 failed=0
@@ -185,6 +206,28 @@ convert_one() { # $1=source $2=output $3=duration-or-empty $4=audio-codec-or-emp
   fi
   rm -f -- "$tmp"
   echo "   ❌ ההמרה נכשלה (ffmpeg יצא עם קוד $status):"
+  tail -3 "$errlog" | sed 's/^/      /'
+  rm -f "$errlog"
+  return 1
+}
+
+remux_one() { # $1=source $2=output — אריזה מחדש בלי קידוד מחדש
+  local src="$1" out="$2"
+  local tmp="${out%.mp4}.part.$$.mp4"
+  local errlog
+  errlog="$(mktemp)"
+  local start=$SECONDS
+  if ffmpeg -hide_banner -nostdin -y -i "$src" \
+      -map 0:v:0 -map 0:a:0? -c copy \
+      -movflags +faststart -f mp4 "$tmp" 2>"$errlog"; then
+    mv -- "$tmp" "$out"
+    rm -f "$errlog"
+    echo "   ✔ נארז מחדש תוך $((SECONDS - start)) שניות → $(basename -- "$out")"
+    return 0
+  fi
+  local status=$?
+  rm -f -- "$tmp"
+  echo "   ❌ האריזה מחדש נכשלה (ffmpeg יצא עם קוד $status):"
   tail -3 "$errlog" | sed 's/^/      /'
   rm -f "$errlog"
   return 1
@@ -249,9 +292,34 @@ for src in "${FILES[@]}"; do
     continue
   fi
 
+  if is_remuxable "$ext" "$vcodec" "$acodec"; then
+    action=remux
+  else
+    action=convert
+  fi
+
   if [ "$DRY_RUN" -eq 1 ]; then
-    echo "🔄 יומר: $name ($codecs) → $(basename -- "$out")"
-    converted=$((converted + 1))
+    if [ "$action" = "remux" ]; then
+      echo "📦 ייארז מחדש בלי המרה: $name ($codecs) → $(basename -- "$out")"
+      remuxed=$((remuxed + 1))
+    else
+      echo "🔄 יומר: $name ($codecs) → $(basename -- "$out")"
+      converted=$((converted + 1))
+    fi
+    continue
+  fi
+
+  if [ "$action" = "remux" ]; then
+    echo "📦 אריזה מחדש בלי המרה: $name ($codecs) → $(basename -- "$out")"
+    if remux_one "$src" "$out"; then
+      remuxed=$((remuxed + 1))
+      if [ "$REPLACE" -eq 1 ] && [ "$out" != "$src" ]; then
+        rm -f -- "$src"
+        echo "   🗑️  המקור נמחק (--replace): $name"
+      fi
+    else
+      failed=$((failed + 1))
+    fi
     continue
   fi
 
@@ -277,8 +345,10 @@ echo ""
 echo "📊 סיכום:"
 echo "   ✔ נתמכים (דולגו): $supported"
 if [ "$DRY_RUN" -eq 1 ]; then
+  echo "   📦 ייארזו מחדש בלי המרה: $remuxed"
   echo "   🔄 יומרו: $converted"
 else
+  echo "   📦 נארזו מחדש בלי המרה: $remuxed"
   echo "   🔄 הומרו: $converted"
 fi
 echo "   ⏭️  דולגו כי כבר קיים קובץ מומר: $skipped_existing"
